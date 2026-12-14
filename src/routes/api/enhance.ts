@@ -3,7 +3,7 @@ import { INTERACTIONS, type AppConfig } from "@/lib/config";
 
 const LOVABLE_GATEWAY = "https://ai.gateway.lovable.dev";
 const LOVABLE_MODEL = "openai/gpt-image-2.5-sunburst";
-export const SCENES: string[] = ["yogi", "modi", "bjp", "photo", "demo"];
+export const SCENES: string[] = ["yogi", "modi", "bjp", "photo", "demo", "custom"];
 
 export function getEnhancePrompt(scene: string, interaction: string, cfg: AppConfig): string {
   if (scene === "demo") {
@@ -69,11 +69,15 @@ export function getEnhancePrompt(scene: string, interaction: string, cfg: AppCon
     return cfg.ai.bjpImagePrompt ? `${base} ${cfg.ai.bjpImagePrompt}` : base;
   }
 
+  if (scene === "custom") {
+    return "Realistic, photorealistic, high quality photo of the featured person from the reference photos with the customer. Keep the customer's exact face, identity, hair, expression, skin tone, and clothing preserved. Match the featured person's exact face, build, and signature attire from all provided reference photos.";
+  }
+
   return "Enhance this photo with clean, dignified lighting and natural colors while preserving all identities.";
 }
 
 /** Extra rules so leaders and party material are never distorted, mirrored or upside down. */
-export function accuracySuffix(scene: string): string {
+export function accuracySuffix(scene: string, customName?: string, refCount = 0): string {
   const common =
     " The first image is the customer; the second image (when given) is the official reference to copy exactly. The final image must be upright and correctly oriented: never upside down, never mirrored, never rotated, no extra or missing limbs, natural human proportions. Any text, logo or emblem must read the correct way round.";
   const pro =
@@ -84,6 +88,14 @@ export function accuracySuffix(scene: string): string {
     return `${common}${pro} Prime Minister Narendra Modi must look exactly like the reference image (same face, white beard, spectacles, attire); do not invent a different face.`;
   if (scene === "bjp")
     return `${common} Copy the BJP cap, saffron-green scarf, lotus emblem and flag exactly as in the reference image: same colours, same lotus symbol, same design. The cap sits correctly on the head with the lotus emblem facing forward.`;
+  if (scene === "custom") {
+    const label = customName?.trim() || "the featured person";
+    const multiRef =
+      refCount > 1
+        ? ` The remaining ${refCount} reference images show ${label} from multiple angles; combine all reference photos to match ${label}'s exact face, bone structure, hair, skin tone, build, and signature attire.`
+        : ` Match ${label}'s exact face, hair, skin tone, build, and attire from the reference image.`;
+    return `${common}${pro}${multiRef} Do not invent a different face for ${label} or the customer.`;
+  }
   return common;
 }
 
@@ -138,7 +150,7 @@ async function callImageEdits(
   key: string,
   imageBlob: Blob,
   prompt: string,
-  refBlob: Blob | null,
+  refBlobs: Blob[],
   provider: "lovable" | "cometapi" = "lovable",
 ): Promise<ProviderResult> {
   try {
@@ -150,15 +162,21 @@ async function callImageEdits(
     const safeImageBlob = new globalThis.Blob([imageBytes], {
       type: imageBlob.type || "image/jpeg",
     });
-    out.append(provider === "cometapi" && !refBlob ? "image" : "image[]", safeImageBlob, "capture.jpg");
+    out.append(
+      provider === "cometapi" && refBlobs.length === 0 ? "image" : "image[]",
+      safeImageBlob,
+      "capture.jpg",
+    );
     out.append("size", "1024x1536");
     out.append("output_format", "jpeg");
-    if (refBlob) {
+    for (let i = 0; i < refBlobs.length; i++) {
+      const refBlob = refBlobs[i];
+      if (!refBlob) continue;
       const refBytes = await refBlob.arrayBuffer();
       const safeRefBlob = new globalThis.Blob([refBytes], {
         type: refBlob.type || "image/png",
       });
-      out.append("image[]", safeRefBlob, "reference.png");
+      out.append("image[]", safeRefBlob, `reference-${i + 1}.png`);
     }
 
     const baseURL = provider === "cometapi" ? "https://api.cometapi.com" : LOVABLE_GATEWAY;
@@ -242,7 +260,7 @@ async function callGemini(
   key: string,
   imageBlob: Blob,
   prompt: string,
-  refBlob: Blob | null,
+  refBlobs: Blob[],
 ): Promise<ProviderResult> {
   try {
     const model = process.env["GEMINI_IMAGE_MODEL"] || "gemini-2.5-flash-image";
@@ -255,7 +273,7 @@ async function callGemini(
         },
       },
     ];
-    if (refBlob) {
+    for (const refBlob of refBlobs) {
       parts.push({
         inline_data: {
           mime_type: refBlob.type || "image/png",
@@ -378,37 +396,58 @@ export async function handleEnhanceRequest(request: Request): Promise<Response> 
     return Response.json({ code: "not_configured" }, { status: 503 });
   }
 
-  const prompt = `${getEnhancePrompt(scene, interaction, cfg)}${accuracySuffix(scene)}`;
+  const customName = String(form.get("customName") ?? "").trim();
+  const customPrompt = String(form.get("customPrompt") ?? "").trim();
 
-  // Reference image from the repo's own approved assets, so the leader's face, cap, scarf
-  // and the BJP flag/lotus match the real material exactly.
-  const origin = new URL(request.url).origin;
-  const refPath =
-    scene === "yogi"
-      ? "/assets/yogi.png"
-      : scene === "modi"
-        ? "/assets/modi.png"
-        : scene === "bjp"
-          ? "/assets/bjp.png"
-          : null;
-  const refUrl: string | null = refPath ? `${origin}${refPath}` : null;
+  const refBlobs: Blob[] = [];
+  if (scene === "custom") {
+    const uploadedRefs = form.getAll("refImages[]").filter(
+      (item): item is Blob =>
+        typeof item === "object" &&
+        item !== null &&
+        "size" in item &&
+        "arrayBuffer" in item &&
+        typeof (item as { arrayBuffer: unknown }).arrayBuffer === "function",
+    );
+    for (const ref of uploadedRefs.slice(0, 6)) {
+      if (ref.size <= 10_000_000) refBlobs.push(ref);
+    }
+  } else {
+    // Reference image from the repo's own approved assets, so the leader's face, cap, scarf
+    // and the BJP flag/lotus match the real material exactly.
+    const origin = new URL(request.url).origin;
+    const refPath =
+      scene === "yogi"
+        ? "/assets/yogi.png"
+        : scene === "modi"
+          ? "/assets/modi.png"
+          : scene === "bjp"
+            ? "/assets/bjp.png"
+            : null;
+    const refUrl: string | null = refPath ? `${origin}${refPath}` : null;
 
-  let refBlob: Blob | null = null;
-  if (refUrl) {
-    try {
-      const refRes = await fetch(refUrl, { signal: AbortSignal.timeout(3500) });
-      if (refRes.ok) {
-        refBlob = await refRes.blob();
+    if (refUrl) {
+      try {
+        const refRes = await fetch(refUrl, { signal: AbortSignal.timeout(3500) });
+        if (refRes.ok) {
+          refBlobs.push(await refRes.blob());
+        }
+      } catch {
+        // Non-fatal if reference asset fetch times out; prompt conditioning applies
       }
-    } catch {
-      // Non-fatal if reference asset fetch times out; prompt conditioning applies
     }
   }
 
+  const basePrompt =
+    scene === "custom" && customPrompt
+      ? customPrompt
+      : getEnhancePrompt(scene, interaction, cfg);
+  const prompt = `${basePrompt}${accuracySuffix(scene, customName, refBlobs.length)}`;
+
   const primary: ProviderResult = cometKey
-    ? await callImageEdits(cometKey, image, prompt, refBlob, "cometapi")
+    ? await callImageEdits(cometKey, image, prompt, refBlobs, "cometapi")
     : lovableKey
-    ? await callImageEdits(lovableKey, image, prompt, refBlob)
+    ? await callImageEdits(lovableKey, image, prompt, refBlobs)
     : { success: false, category: "not_configured", status: 503, retryable: false, message: "Primary photo service key is not configured." };
   if (primary.success && primary.b64) {
     logAiEvent("info", {
@@ -435,7 +474,7 @@ export async function handleEnhanceRequest(request: Request): Promise<Response> 
   // Fallback 1: If CometAPI failed (e.g. quota zero or error) and Lovable key is available, try Lovable AI Gateway
   if (!res.success && lovableKey && primaryProvider === "cometapi") {
     try {
-      const secondary = await callImageEdits(lovableKey, image, prompt, refBlob, "lovable");
+      const secondary = await callImageEdits(lovableKey, image, prompt, refBlobs, "lovable");
       if (secondary.success && secondary.b64) {
         logAiEvent("info", {
           event: "ai_generation_success",
@@ -454,7 +493,7 @@ export async function handleEnhanceRequest(request: Request): Promise<Response> 
   // Fallback 2: Google Gemini backup if configured
   if (!res.success && geminiKey) {
     try {
-      const backup = await callGemini(geminiKey, image, prompt, refBlob);
+      const backup = await callGemini(geminiKey, image, prompt, refBlobs);
       if (backup.success && backup.b64) {
         logAiEvent("info", { event: "ai_generation_success", provider: "gemini", scene, interaction });
         return Response.json({ b64: backup.b64, provider: "gemini" });

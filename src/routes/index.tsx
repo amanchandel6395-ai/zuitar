@@ -10,6 +10,11 @@ import { useDevMode } from "@/lib/kiosk";
 import { LangToggleLabel, useLang } from "@/lib/i18n";
 import { resolveCandidateFromEnv } from "@/lib/candidateResolver";
 import { getEnhancePrompt } from "@/lib/enhance-prompt";
+import {
+  type CustomCharacter,
+  loadCustomCharacters,
+  buildCustomCharacterPrompt,
+} from "@/lib/custom-characters";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -98,10 +103,16 @@ function Home() {
     };
   });
 
+  const [customCharacters, setCustomCharacters] = useState<CustomCharacter[]>(() =>
+    loadCustomCharacters().filter((c) => c.enabled),
+  );
+
   const isPoliticianStopped = (id: string) => {
     if (id === "yogi" && adminSettings.enableYogiGeneration === false) return true;
     if (id === "modi" && adminSettings.enableModiGeneration === false) return true;
     if (id === "bjp" && adminSettings.enableBjpGeneration === false) return true;
+    const custom = customCharacters.find((c) => c.id === id);
+    if (custom && !custom.generationEnabled) return true;
     return false;
   };
   const fetchConfig = useServerFn(getPublicConfig);
@@ -118,7 +129,7 @@ function Home() {
   const [modalQr, setModalQr] = useState<string | null>(null);
   const [modalQrBusy, setModalQrBusy] = useState(false);
   const shareFn = useServerFn(createShare);
-  const [selectedModalScene, setSelectedModalScene] = useState<"modi" | "yogi" | "bjp">("modi");
+  const [selectedModalScene, setSelectedModalScene] = useState<string>("modi");
   const [selectedModalInteraction, setSelectedModalInteraction] = useState<string>("selfie");
   const [lastAttempt, setLastAttempt] = useState<{ scene: string; interaction: string } | null>(
     null,
@@ -142,6 +153,7 @@ function Home() {
   const candidateId = currentCandidate?.id || (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("candidate") : null);
 
   useEffect(() => {
+    setCustomCharacters(loadCustomCharacters().filter((c) => c.enabled));
     try {
       const saved = localStorage.getItem("zuitar_admin_settings");
       if (saved) setAdminSettings(JSON.parse(saved));
@@ -308,12 +320,29 @@ function Home() {
       let finalImg: string | null = null;
 
       // Tier 1: Try server-side enhancement (/api/enhance) with CometAPI / Lovable / Gemini
+      const customChar = customCharacters.find((c) => c.id === scene);
       try {
         const image = await (await fetch(photo)).blob();
         const form = new FormData();
         form.append("image", image, "customer-photo.jpg");
-        form.append("scene", scene);
         form.append("interaction", interaction);
+        if (customChar) {
+          form.append("scene", "custom");
+          form.append("customName", customChar.name.en || customChar.name.hi);
+          form.append("customPrompt", buildCustomCharacterPrompt(customChar, interaction));
+          for (let i = 0; i < customChar.referenceImages.length; i++) {
+            const refUrl = customChar.referenceImages[i];
+            if (!refUrl) continue;
+            try {
+              const refBlob = await (await fetch(refUrl)).blob();
+              form.append("refImages[]", refBlob, `ref-${i + 1}.jpg`);
+            } catch {
+              // Skip unreadable ref
+            }
+          }
+        } else {
+          form.append("scene", scene);
+        }
         const response = await fetch("/api/enhance", { method: "POST", body: form });
         const result = (await response.json().catch(() => ({}))) as { b64?: string; code?: string; message?: string };
         if (response.ok && result.b64) {
@@ -330,7 +359,9 @@ function Home() {
         try {
           const puter = (window as any).puter;
           if (puter?.ai?.txt2img) {
-            const prompt = getEnhancePrompt(scene, interaction);
+            const prompt = customChar
+              ? buildCustomCharacterPrompt(customChar, interaction)
+              : getEnhancePrompt(scene, interaction);
             console.log("Generating with free Puter.js AI model...");
             let imgEl: any = null;
             try {
@@ -468,7 +499,27 @@ function Home() {
       )}
 
       <div className="mx-auto mt-8 grid w-full max-w-7xl flex-1 gap-6 md:mt-12 sm:grid-cols-2 xl:grid-cols-3">
-        {cards.map((c, i) => (
+        {[
+          ...cards,
+          ...customCharacters.map((char) => ({
+            id: char.id,
+            kicker: "selfieWith" as const,
+            tone: "from-amber-500/25 via-orange-500/15 to-card",
+            image: char.referenceImages[0] || "/assets/yogi.png",
+            title: {
+              en: `Selfie with ${char.name.en}`,
+              hi: `${char.name.hi || char.name.en} के साथ सेल्फ़ी`,
+            },
+            badge: {
+              en: char.role.en || char.name.en,
+              hi: char.role.hi || char.name.hi || char.name.en,
+            },
+            desc: {
+              en: `Live selfie, handshake, meeting, scarf & gift (${char.referenceImages.length} ref photos)`,
+              hi: `लाइव सेल्फ़ी, हाथ मिलाना, मुलाक़ात, अंगवस्त्र व उपहार भेंट`,
+            },
+          })),
+        ].map((c, i) => (
           <div
             key={c.id}
             className={`zt-card group relative flex flex-col justify-between overflow-hidden rounded-3xl border border-border bg-gradient-to-br ${c.tone} p-6 shadow-xl transition-all hover:border-primary/50 md:p-7`}
@@ -510,7 +561,7 @@ function Home() {
                   type="button"
                   disabled={isPoliticianStopped(c.id)}
                   onClick={() => {
-                    setSelectedModalScene(c.id as "modi" | "yogi" | "bjp");
+                    setSelectedModalScene(c.id);
                     setBoothOpen(true);
                     setPhoto(null);
                     setAiPhoto(null);
@@ -544,7 +595,7 @@ function Home() {
                     onChange={(event) => {
                       const file = event.currentTarget.files?.[0];
                       if (file) {
-                        setSelectedModalScene(c.id as "modi" | "yogi" | "bjp");
+                        setSelectedModalScene(c.id);
                         setBoothOpen(true);
                         void choosePhoto(file);
                       }
@@ -926,11 +977,11 @@ function Home() {
                       </div>
 
                       {/* Scene / Leader Tabs */}
-                      <div className="flex rounded-xl border border-border bg-background/50 p-1 text-xs">
+                      <div className="flex flex-wrap gap-1 rounded-xl border border-border bg-background/50 p-1 text-xs">
                         <button
                           type="button"
                           onClick={() => setSelectedModalScene("modi")}
-                          className={`flex-1 rounded-lg py-2 font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                          className={`flex-1 min-w-[90px] rounded-lg py-2 px-2 font-semibold transition-all flex items-center justify-center gap-1.5 ${
                             selectedModalScene === "modi"
                               ? "bg-primary text-primary-foreground shadow"
                               : "text-muted-foreground hover:text-foreground"
@@ -942,7 +993,7 @@ function Home() {
                         <button
                           type="button"
                           onClick={() => setSelectedModalScene("yogi")}
-                          className={`flex-1 rounded-lg py-2 font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                          className={`flex-1 min-w-[90px] rounded-lg py-2 px-2 font-semibold transition-all flex items-center justify-center gap-1.5 ${
                             selectedModalScene === "yogi"
                               ? "bg-primary text-primary-foreground shadow"
                               : "text-muted-foreground hover:text-foreground"
@@ -954,7 +1005,7 @@ function Home() {
                         <button
                           type="button"
                           onClick={() => setSelectedModalScene("bjp")}
-                          className={`flex-1 rounded-lg py-2 font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                          className={`flex-1 min-w-[90px] rounded-lg py-2 px-2 font-semibold transition-all flex items-center justify-center gap-1.5 ${
                             selectedModalScene === "bjp"
                               ? "bg-primary text-primary-foreground shadow"
                               : "text-muted-foreground hover:text-foreground"
@@ -963,6 +1014,27 @@ function Home() {
                           <img src="/assets/bjp.png" alt="BJP" className="h-4 w-4 rounded-full object-contain" />
                           <span>{isHindi ? "भाजपा लुक" : "BJP Look"}</span>
                         </button>
+                        {customCharacters.map((char) => (
+                          <button
+                            key={char.id}
+                            type="button"
+                            onClick={() => setSelectedModalScene(char.id)}
+                            className={`flex-1 min-w-[90px] rounded-lg py-2 px-2 font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                              selectedModalScene === char.id
+                                ? "bg-primary text-primary-foreground shadow"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            <img
+                              src={char.referenceImages[0] || "/assets/yogi.png"}
+                              alt={char.name.en}
+                              className="h-4 w-4 rounded-full object-cover object-top"
+                            />
+                            <span className="truncate max-w-[90px]">
+                              {isHindi ? char.name.hi || char.name.en : char.name.en}
+                            </span>
+                          </button>
+                        ))}
                       </div>
 
                       {/* Options Grid for Selected Leader */}
@@ -1040,6 +1112,39 @@ function Home() {
                               { id: "scarf", icon: "🧣", label: { en: "Cap & Scarf Look", hi: "टोपी व पटका लुक" } },
                               { id: "gift", icon: "🎁", label: { en: "Ceremonial Memento", hi: "स्मृति चिन्ह व सम्मान" } },
                               { id: "event", icon: "🚩", label: { en: "BJP Flag Style", hi: "भाजपा ध्वज लुक" } },
+                            ].map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setSelectedModalInteraction(opt.id)}
+                                disabled={aiBusy}
+                                className={`flex items-center justify-between rounded-xl border p-2.5 text-xs sm:text-sm font-medium transition-all ${
+                                  selectedModalInteraction === opt.id
+                                    ? "border-primary bg-primary/15 text-primary font-bold ring-2 ring-primary/40"
+                                    : "border-border/60 hover:bg-muted text-foreground"
+                                } disabled:opacity-50`}
+                              >
+                                <span className="flex items-center gap-2">
+                                  <span className="text-base sm:text-lg">{opt.icon}</span>
+                                  <span>{opt.label[lang]}</span>
+                                </span>
+                                {selectedModalInteraction === opt.id && (
+                                  <span className="text-[10px] font-bold text-primary">✓</span>
+                                )}
+                              </button>
+                            ))}
+                          </>
+                        )}
+
+                        {customCharacters.some((c) => c.id === selectedModalScene) && (
+                          <>
+                            {[
+                              { id: "selfie", icon: "🤳", label: { en: "Selfie", hi: "सेल्फी" } },
+                              { id: "handshake", icon: "🤝", label: { en: "Handshake", hi: "हाथ मिलाएँ" } },
+                              { id: "hug", icon: "🫂", label: { en: "Hug", hi: "गले मिलें" } },
+                              { id: "meeting", icon: "💬", label: { en: "Meeting", hi: "मुलाक़ात" } },
+                              { id: "scarf", icon: "🧣", label: { en: "Saffron Scarf", hi: "अंगवस्त्र सम्मान" } },
+                              { id: "gift", icon: "🎁", label: { en: "Gift / Memento", hi: "उपहार भेंट" } },
                             ].map((opt) => (
                               <button
                                 key={opt.id}

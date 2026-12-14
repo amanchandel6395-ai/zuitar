@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as SelfieRouteImport } from './routes/selfie'
 import { Route as WorldRouteImport } from './routes/world'
+import { Route as ApiAnalyzeCharacterRouteImport } from './routes/api/analyze-character'
 import { Route as ApiEnhanceRouteImport } from './routes/api/enhance'
 import { Route as ApiVideoRouteImport } from './routes/api/video'
 import { Route as ExperienceSceneRouteImport } from './routes/experience.$scene'
@@ -36,6 +37,11 @@ const SelfieRoute = SelfieRouteImport.update({
 const WorldRoute = WorldRouteImport.update({
   id: '/world',
   path: '/world',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAnalyzeCharacterRoute = ApiAnalyzeCharacterRouteImport.update({
+  id: '/api/analyze-character',
+  path: '/api/analyze-character',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiEnhanceRoute = ApiEnhanceRouteImport.update({
@@ -64,6 +70,7 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AdminRoute
   '/selfie': typeof SelfieRoute
   '/world': typeof WorldRoute
+  '/api/analyze-character': typeof ApiAnalyzeCharacterRoute
   '/api/enhance': typeof ApiEnhanceRoute
   '/api/video': typeof ApiVideoRoute
   '/experience/$scene': typeof ExperienceSceneRoute
@@ -74,6 +81,7 @@ export interface FileRoutesByTo {
   '/admin': typeof AdminRoute
   '/selfie': typeof SelfieRoute
   '/world': typeof WorldRoute
+  '/api/analyze-character': typeof ApiAnalyzeCharacterRoute
   '/api/enhance': typeof ApiEnhanceRoute
   '/api/video': typeof ApiVideoRoute
   '/experience/$scene': typeof ExperienceSceneRoute
@@ -85,6 +93,7 @@ export interface FileRoutesById {
   '/admin': typeof AdminRoute
   '/selfie': typeof SelfieRoute
   '/world': typeof WorldRoute
+  '/api/analyze-character': typeof ApiAnalyzeCharacterRoute
   '/api/enhance': typeof ApiEnhanceRoute
   '/api/video': typeof ApiVideoRoute
   '/experience/$scene': typeof ExperienceSceneRoute
@@ -97,6 +106,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/selfie'
     | '/world'
+    | '/api/analyze-character'
     | '/api/enhance'
     | '/api/video'
     | '/experience/$scene'
@@ -107,6 +117,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/selfie'
     | '/world'
+    | '/api/analyze-character'
     | '/api/enhance'
     | '/api/video'
     | '/experience/$scene'
@@ -117,6 +128,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/selfie'
     | '/world'
+    | '/api/analyze-character'
     | '/api/enhance'
     | '/api/video'
     | '/experience/$scene'
@@ -128,6 +140,7 @@ export interface RootRouteChildren {
   AdminRoute: typeof AdminRoute
   SelfieRoute: typeof SelfieRoute
   WorldRoute: typeof WorldRoute
+  ApiAnalyzeCharacterRoute: typeof ApiAnalyzeCharacterRoute
   ApiEnhanceRoute: typeof ApiEnhanceRoute
   ApiVideoRoute: typeof ApiVideoRoute
   ExperienceSceneRoute: typeof ExperienceSceneRoute
@@ -162,6 +175,13 @@ declare module '@tanstack/react-router' {
       path: '/world'
       fullPath: '/world'
       preLoaderRoute: typeof WorldRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/analyze-character': {
+      id: '/api/analyze-character'
+      path: '/api/analyze-character'
+      fullPath: '/api/analyze-character'
+      preLoaderRoute: typeof ApiAnalyzeCharacterRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/enhance': {
@@ -200,6 +220,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminRoute: AdminRoute,
   SelfieRoute: SelfieRoute,
   WorldRoute: WorldRoute,
+  ApiAnalyzeCharacterRoute: ApiAnalyzeCharacterRoute,
   ApiEnhanceRoute: ApiEnhanceRoute,
   ApiVideoRoute: ApiVideoRoute,
   ExperienceSceneRoute: ExperienceSceneRoute,

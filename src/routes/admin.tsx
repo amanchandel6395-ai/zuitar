@@ -21,9 +21,20 @@ import {
   ExternalLink,
   Lock,
   Unlock,
-  KeyRound
+  KeyRound,
+  Sparkles,
+  Upload,
+  X,
+  Pencil,
+  Loader2
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  type CustomCharacter,
+  loadCustomCharacters,
+  saveCustomCharacters,
+  compressImageFile,
+} from "@/lib/custom-characters";
 
 export const Route = createFileRoute("/admin")({
   ssr: false,
@@ -93,6 +104,21 @@ function AdminPage() {
     photoUrl: ""
   });
 
+  // Custom AI Characters state
+  const [customCharacters, setCustomCharacters] = useState<CustomCharacter[]>(() =>
+    loadCustomCharacters(),
+  );
+  const [editingCharId, setEditingCharId] = useState<string | null>(null);
+  const [isTrainingChar, setIsTrainingChar] = useState(false);
+  const [charForm, setCharForm] = useState({
+    nameEn: "",
+    nameHi: "",
+    roleEn: "",
+    roleHi: "",
+    description: "",
+    referenceImages: [] as string[],
+  });
+
   // Global Settings state
   const [settings, setSettings] = useState(() => {
     try {
@@ -145,9 +171,167 @@ function AdminPage() {
   const saveAll = () => {
     localStorage.setItem("zuitar_admin_candidates", JSON.stringify(candidates));
     localStorage.setItem("zuitar_admin_settings", JSON.stringify(settings));
+    saveCustomCharacters(customCharacters);
     toast.success("✅ सेटिंग्स सुरक्षित हो गईं!", {
-      description: "प्रत्याशी और सभी बदलाव सफलतापूर्वक सेव कर लिए गए हैं।",
+      description: "कैरेक्टर मॉडल, प्रत्याशी और सभी बदलाव सफलतापूर्वक सेव कर लिए गए हैं।",
     });
+  };
+
+  const resetCharForm = () => {
+    setEditingCharId(null);
+    setCharForm({
+      nameEn: "",
+      nameHi: "",
+      roleEn: "",
+      roleHi: "",
+      description: "",
+      referenceImages: [],
+    });
+  };
+
+  const handleCharacterPhotosUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (!files.length) return;
+
+    const remainingSlots = 6 - charForm.referenceImages.length;
+    if (remainingSlots <= 0) {
+      toast.error("अधिकतम 6 फोटो", {
+        description: "एक कैरेक्टर के लिए अधिकतम 6 रेफरेंस फोटो ही जोड़ी जा सकती हैं।",
+      });
+      return;
+    }
+
+    const toProcess = files.slice(0, remainingSlots);
+    try {
+      const compressed = await Promise.all(toProcess.map((f) => compressImageFile(f)));
+      setCharForm((prev) => ({
+        ...prev,
+        referenceImages: [...prev.referenceImages, ...compressed],
+      }));
+      toast.success(`${compressed.length} फोटो जोड़ी गईं`, {
+        description: "अब 'मॉडल ट्रेन व सेव करें' पर क्लिक करें।",
+      });
+    } catch {
+      toast.error("फोटो अपलोड विफल", {
+        description: "कृपया मान्य इमेज फाइल चुनें।",
+      });
+    }
+  };
+
+  const handleRemoveCharPhoto = (index: number) => {
+    setCharForm((prev) => ({
+      ...prev,
+      referenceImages: prev.referenceImages.filter((_, i) => i !== index),
+    }));
+  };
+
+  const handleTrainAndSaveCharacter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nameEn = charForm.nameEn.trim() || charForm.nameHi.trim();
+    const nameHi = charForm.nameHi.trim() || charForm.nameEn.trim();
+    if (!nameEn) {
+      toast.error("नाम दर्ज करें", { description: "कृपया कैरेक्टर का नाम भरें।" });
+      return;
+    }
+    if (charForm.referenceImages.length === 0) {
+      toast.error("फोटो अपलोड करें", {
+        description: "अच्छी AI इमेज के लिए कम से कम 1 (सुझाव: 2–6) फोटो अपलोड करें।",
+      });
+      return;
+    }
+
+    setIsTrainingChar(true);
+    let finalDescription = charForm.description.trim();
+    let trainedWithVision = false;
+
+    try {
+      const form = new FormData();
+      form.append("name", nameEn);
+      for (let i = 0; i < charForm.referenceImages.length; i++) {
+        const imgUrl = charForm.referenceImages[i];
+        if (!imgUrl) continue;
+        const blob = await (await fetch(imgUrl)).blob();
+        form.append("refImages[]", blob, `ref-${i + 1}.jpg`);
+      }
+      const res = await fetch("/api/analyze-character", { method: "POST", body: form });
+      if (res.ok) {
+        const data = (await res.json()) as { profile?: string | null; source?: string };
+        if (data.profile && !finalDescription) {
+          finalDescription = data.profile;
+          trainedWithVision = true;
+        } else if (data.profile && finalDescription) {
+          trainedWithVision = data.source === "gemini";
+        }
+      }
+    } catch {
+      // Non-fatal: local multi-photo reference pack still works
+    } finally {
+      setIsTrainingChar(false);
+    }
+
+    const now = new Date().toISOString();
+    const existing = editingCharId
+      ? customCharacters.find((c) => c.id === editingCharId)
+      : undefined;
+
+    const savedChar: CustomCharacter = {
+      id: existing?.id ?? `char-${Date.now()}`,
+      name: { en: nameEn, hi: nameHi },
+      role: {
+        en: charForm.roleEn.trim() || charForm.roleHi.trim() || "Featured Leader",
+        hi: charForm.roleHi.trim() || charForm.roleEn.trim() || "प्रमुख व्यक्तित्व",
+      },
+      description: finalDescription,
+      referenceImages: charForm.referenceImages,
+      trainedAt: now,
+      enabled: existing?.enabled ?? true,
+      generationEnabled: existing?.generationEnabled ?? true,
+      createdAt: existing?.createdAt ?? now,
+    };
+
+    const updated = existing
+      ? customCharacters.map((c) => (c.id === existing.id ? savedChar : c))
+      : [savedChar, ...customCharacters];
+
+    setCustomCharacters(updated);
+    saveCustomCharacters(updated);
+    resetCharForm();
+
+    toast.success(`🎉 ${nameEn} का AI मॉडल तैयार हो गया!`, {
+      description: trainedWithVision
+        ? `${savedChar.referenceImages.length} फोटो से चेहरा व स्टाइल स्कैन करके सेव किया गया।`
+        : `${savedChar.referenceImages.length} रेफरेंस फोटो के साथ होम पेज पर लाइव कर दिया गया है।`,
+    });
+  };
+
+  const handleEditCharacter = (char: CustomCharacter) => {
+    setEditingCharId(char.id);
+    setCharForm({
+      nameEn: char.name.en,
+      nameHi: char.name.hi,
+      roleEn: char.role.en,
+      roleHi: char.role.hi,
+      description: char.description,
+      referenceImages: [...char.referenceImages],
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleToggleCharacter = (id: string, field: "enabled" | "generationEnabled") => {
+    const updated = customCharacters.map((c) =>
+      c.id === id ? { ...c, [field]: !c[field] } : c,
+    );
+    setCustomCharacters(updated);
+    saveCustomCharacters(updated);
+  };
+
+  const handleDeleteCharacter = (id: string) => {
+    const updated = customCharacters.filter((c) => c.id !== id);
+    setCustomCharacters(updated);
+    saveCustomCharacters(updated);
+    if (editingCharId === id) resetCharForm();
+    toast.success("कैरेक्टर हटा दिया गया");
   };
 
   const handleAddCandidate = (e: React.FormEvent) => {
@@ -333,17 +517,305 @@ function AdminPage() {
 
       {/* Main Container */}
       <main className="container mx-auto px-4 py-6 max-w-5xl">
-        <Tabs defaultValue="candidates" className="w-full">
-          <TabsList className="grid w-full grid-cols-2 mb-6 h-12 p-1 bg-muted/80 rounded-xl">
-            <TabsTrigger value="candidates" className="flex items-center gap-2 text-sm sm:text-base font-semibold data-[state=active]:bg-background data-[state=active]:shadow-xs rounded-lg">
-              <Users className="h-4 w-4 text-orange-600" />
-              <span>👥 प्रत्याशी प्रबंधन ({candidates.length})</span>
+        <Tabs defaultValue="characters" className="w-full">
+          <TabsList className="grid w-full grid-cols-3 mb-6 h-12 p-1 bg-muted/80 rounded-xl">
+            <TabsTrigger value="characters" className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold data-[state=active]:bg-background data-[state=active]:shadow-xs rounded-lg">
+              <Sparkles className="h-4 w-4 text-orange-600 shrink-0" />
+              <span className="truncate">✨ AI कैरेक्टर ({customCharacters.length})</span>
             </TabsTrigger>
-            <TabsTrigger value="settings" className="flex items-center gap-2 text-sm sm:text-base font-semibold data-[state=active]:bg-background data-[state=active]:shadow-xs rounded-lg">
-              <Settings className="h-4 w-4 text-amber-600" />
-              <span>⚙️ मुख्य सेटिंग्स</span>
+            <TabsTrigger value="candidates" className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold data-[state=active]:bg-background data-[state=active]:shadow-xs rounded-lg">
+              <Users className="h-4 w-4 text-orange-600 shrink-0" />
+              <span className="truncate">👥 प्रत्याशी ({candidates.length})</span>
+            </TabsTrigger>
+            <TabsTrigger value="settings" className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold data-[state=active]:bg-background data-[state=active]:shadow-xs rounded-lg">
+              <Settings className="h-4 w-4 text-amber-600 shrink-0" />
+              <span className="truncate">⚙️ सेटिंग्स</span>
             </TabsTrigger>
           </TabsList>
+
+          {/* TAB 0: CUSTOM AI CHARACTERS / MODELS */}
+          <TabsContent value="characters" className="space-y-6">
+            <Card className="border-orange-200/70 shadow-xs bg-card/90">
+              <CardHeader className="pb-3 border-b border-muted">
+                <CardTitle className="text-base sm:text-lg flex items-center justify-between gap-2 text-orange-700">
+                  <span className="flex items-center gap-2">
+                    <Sparkles className="h-5 w-5" />
+                    {editingCharId
+                      ? "कैरेक्टर मॉडल एडिट / री-ट्रेन करें"
+                      : "नया AI कैरेक्टर / मॉडल जोड़ें (योगी-मोदी जैसा)"}
+                  </span>
+                  {editingCharId && (
+                    <Button type="button" variant="ghost" size="sm" onClick={resetCharForm}>
+                      रद्द करें
+                    </Button>
+                  )}
+                </CardTitle>
+                <CardDescription className="text-xs sm:text-sm">
+                  नए नेता या व्यक्ति का नाम लिखें और उनकी <strong>2 से 6 अलग-अलग एंगल की फोटो</strong> अपलोड करें। सिस्टम इन सभी फोटो से चेहरा, स्टाइल और पहनावा सीखकर सटीक AI सेल्फी बनाएगा।
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="pt-4">
+                <form onSubmit={handleTrainAndSaveCharacter} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="char-name-en" className="text-xs font-semibold">
+                      नाम (English) *
+                    </Label>
+                    <Input
+                      id="char-name-en"
+                      placeholder="e.g. Amit Shah / Keshav Prasad Maurya"
+                      value={charForm.nameEn}
+                      onChange={(e) => setCharForm((p) => ({ ...p, nameEn: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="char-name-hi" className="text-xs font-semibold">
+                      नाम (हिंदी में)
+                    </Label>
+                    <Input
+                      id="char-name-hi"
+                      placeholder="उदा. अमित शाह / केशव प्रसाद मौर्य"
+                      value={charForm.nameHi}
+                      onChange={(e) => setCharForm((p) => ({ ...p, nameHi: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="char-role-en" className="text-xs font-semibold">
+                      पद / पहचान (English)
+                    </Label>
+                    <Input
+                      id="char-role-en"
+                      placeholder="e.g. Home Minister / Senior Leader"
+                      value={charForm.roleEn}
+                      onChange={(e) => setCharForm((p) => ({ ...p, roleEn: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="char-role-hi" className="text-xs font-semibold">
+                      पद / पहचान (हिंदी में)
+                    </Label>
+                    <Input
+                      id="char-role-hi"
+                      placeholder="उदा. केंद्रीय गृह मंत्री / वरिष्ठ नेता"
+                      value={charForm.roleHi}
+                      onChange={(e) => setCharForm((p) => ({ ...p, roleHi: e.target.value }))}
+                    />
+                  </div>
+
+                  {/* Multi-Photo Upload Section */}
+                  <div className="sm:col-span-2 space-y-3 rounded-xl border border-dashed border-orange-300 bg-orange-50/40 dark:bg-orange-950/15 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs sm:text-sm font-bold text-foreground">
+                          ट्रेनिंग फोटो अपलोड करें ({charForm.referenceImages.length}/6 फोटो) *
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          एक साथ कई फोटो चुन सकते हैं (फ्रंट फेस, स्माइल, साइड लुक, पूरा पहनावा)।
+                        </p>
+                      </div>
+                      <label className="cursor-pointer">
+                        <Button type="button" variant="outline" size="sm" className="gap-1.5 border-orange-400 text-orange-700 hover:bg-orange-100">
+                          <Upload className="h-4 w-4" />
+                          <span>फोटो चुनें (Multiple)</span>
+                        </Button>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={handleCharacterPhotosUpload}
+                        />
+                      </label>
+                    </div>
+
+                    {charForm.referenceImages.length > 0 ? (
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 pt-1">
+                        {charForm.referenceImages.map((img, idx) => (
+                          <div
+                            key={idx}
+                            className="relative group aspect-square rounded-xl overflow-hidden border border-orange-200 bg-background shadow-2xs"
+                          >
+                            <img
+                              src={img}
+                              alt={`Reference ${idx + 1}`}
+                              className="h-full w-full object-cover object-top"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCharPhoto(idx)}
+                              className="absolute top-1 right-1 h-5 w-5 rounded-full bg-black/70 text-white flex items-center justify-center opacity-90 hover:bg-destructive transition-colors"
+                              title="फोटो हटाएं"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                            <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                              #{idx + 1}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-center py-4 text-xs text-muted-foreground">
+                        अभी कोई फोटो अपलोड नहीं हुई है। कम से कम 2–4 साफ फोटो डालें।
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <Label htmlFor="char-desc" className="text-xs font-semibold">
+                      चेहरे व पहनावे का विवरण (Optional — खाली छोड़ने पर AI खुद फोटो से सीख लेगा)
+                    </Label>
+                    <textarea
+                      id="char-desc"
+                      rows={2}
+                      placeholder="उदा. सफेद दाढ़ी, चश्मा, सफेद कुर्ता व केसरिया जैकेट, दुबला/फिट शरीर..."
+                      value={charForm.description}
+                      onChange={(e) => setCharForm((p) => ({ ...p, description: e.target.value }))}
+                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2 pt-1">
+                    <Button
+                      type="submit"
+                      disabled={isTrainingChar}
+                      className="w-full bg-orange-600 hover:bg-orange-700 text-white font-semibold py-2.5 gap-2"
+                    >
+                      {isTrainingChar ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <span>मॉडल ट्रेन हो रहा है...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="h-4 w-4" />
+                          <span>
+                            {editingCharId
+                              ? "मॉडल अपडेट व री-ट्रेन करें"
+                              : "मॉडल ट्रेन व सेव करें (Train & Publish)"}
+                          </span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+
+            {/* Saved Custom Characters List */}
+            <div className="space-y-3">
+              <h2 className="text-base sm:text-lg font-bold text-foreground flex items-center justify-between">
+                <span>जुड़े हुए AI कैरेक्टर मॉडल ({customCharacters.length})</span>
+                <span className="text-xs font-normal text-muted-foreground">
+                  सक्रिय कैरेक्टर सीधे होम पेज और कैमरा बूथ में दिखेंगे
+                </span>
+              </h2>
+
+              {customCharacters.length === 0 ? (
+                <div className="text-center py-10 border rounded-xl bg-card text-muted-foreground text-sm">
+                  अभी कोई नया कैरेक्टर नहीं जोड़ा गया है। ऊपर से फोटो अपलोड करके नया मॉडल बनाएं।
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {customCharacters.map((char) => (
+                    <Card
+                      key={char.id}
+                      className={`border transition-all shadow-xs ${
+                        char.enabled ? "border-orange-200 bg-card" : "border-muted opacity-65 bg-muted/30"
+                      }`}
+                    >
+                      <CardContent className="p-4 space-y-3">
+                        <div className="flex items-start gap-3">
+                          <img
+                            src={char.referenceImages[0] || "/assets/yogi.png"}
+                            alt={char.name.en}
+                            className="h-16 w-16 rounded-xl object-cover object-top border border-orange-200 shrink-0"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <h3 className="font-bold text-sm sm:text-base text-foreground truncate">
+                                  {char.name.hi || char.name.en}
+                                </h3>
+                                <p className="text-xs text-orange-700 font-medium truncate">
+                                  {char.role.hi || char.role.en}
+                                </p>
+                              </div>
+                              <Switch
+                                checked={char.enabled}
+                                onCheckedChange={() => handleToggleCharacter(char.id, "enabled")}
+                                title={char.enabled ? "होम पेज पर चालू" : "बंद"}
+                              />
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center rounded-full bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300 px-2 py-0.5 text-[10px] font-semibold">
+                                ✅ Trained ({char.referenceImages.length} फोटो)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCharacter(char.id, "generationEnabled")}
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  char.generationEnabled
+                                    ? "bg-orange-100 text-orange-800"
+                                    : "bg-destructive/15 text-destructive"
+                                }`}
+                              >
+                                {char.generationEnabled ? "AI जेनरेशन चालू" : "AI जेनरेशन बंद"}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {char.referenceImages.length > 1 && (
+                          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                            {char.referenceImages.map((img, i) => (
+                              <img
+                                key={i}
+                                src={img}
+                                alt={`ref-${i + 1}`}
+                                className="h-10 w-10 rounded-lg object-cover object-top border border-border shrink-0"
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        {char.description && (
+                          <p className="text-xs text-muted-foreground line-clamp-2 italic">
+                            {char.description}
+                          </p>
+                        )}
+
+                        <div className="pt-2 border-t border-muted/80 flex items-center justify-between gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleEditCharacter(char)}
+                            className="text-xs h-8 gap-1.5"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>फोटो जोड़ें / एडिट करें</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleDeleteCharacter(char.id)}
+                            className="text-xs h-8 text-destructive hover:text-destructive hover:bg-destructive/10 px-2"
+                            title="हटाएं"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
+            </div>
+          </TabsContent>
 
           {/* TAB 1: CANDIDATES MANAGEMENT */}
           <TabsContent value="candidates" className="space-y-6">
